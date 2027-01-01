@@ -1,6 +1,6 @@
 // Bump this (and the matching ?v= suffixes in index.html) on every release so
 // GitHub Pages / browser caches serve the fresh bundle instead of stale JS.
-const ASSET_VERSION = '19';
+const ASSET_VERSION = '20';
 
 // Global state
 let secretWords = [];
@@ -28,7 +28,7 @@ let dailySubmitted = false;
 let finalElapsedSeconds = 0;
 let paused = false;
 let pausedElapsed = 0;
-let secondarySortKey = 'guesses'; // 'guesses' | 'time' | 'streak' | 'best' | 'year' | 'days'
+let secondarySortKey = 'guesses'; // 'guesses' | 'time' | 'streak' | 'best' | 'quarter'
 // Today's live-board scores with career stats attached; sort re-renders from this.
 let liveLeaderboardScores = null;
 let careerDatesCache = Object.create(null);
@@ -1604,6 +1604,7 @@ async function submitScore(nickname) {
             console.warn('Career-stat fields rejected by rules; retrying without them.', e);
             delete scoreData.current_streak;
             delete scoreData.longest_streak;
+            delete scoreData.games_quarter;
             delete scoreData.games_2027;
             delete scoreData.days_played;
             try {
@@ -1635,8 +1636,21 @@ function isFirestorePermissionDenied(e) {
     return code === 'permission-denied' || /permission/i.test(msg);
 }
 
-/** Year whose finishes fill the "2027" scoreboard column. */
-const CAREER_STATS_YEAR = '2027';
+/** Calendar quarter of a YYYY-MM-DD game day: Q1=Jan–Mar … Q4=Oct–Dec. */
+function quarterOfDate(dateStr) {
+    const parts = typeof dateStr === 'string' ? dateStr.split('-') : [];
+    const year = Number(parts[0]);
+    const month = Number(parts[1]);
+    if (!year || !month) return null;
+    return { year, quarter: Math.floor((month - 1) / 3) + 1 };
+}
+
+/** Header label for the quarter column, e.g. 2027-01-01 → "27Q1". */
+function quarterColumnLabel(dateStr) {
+    const q = quarterOfDate(dateStr);
+    if (!q) return '';
+    return `${String(q.year).slice(-2)}Q${q.quarter}`;
+}
 
 function careerDatesCacheKey(variant, nickname) {
     return variant + '\0' + nickname;
@@ -1724,8 +1738,7 @@ async function attachCareerStats(scores, variant, asOfDate) {
         const stats = computeCareerStats(datesByNick[score.nickname] || [], asOfDate);
         score.current_streak = stats.current_streak;
         score.longest_streak = stats.longest_streak;
-        score.games_2027 = stats.games_2027;
-        score.days_played = stats.days_played;
+        score.games_quarter = stats.games_quarter;
     }
 }
 
@@ -1733,6 +1746,7 @@ async function attachCareerStats(scores, variant, asOfDate) {
  * Career stats for one nickname in one daily variant.
  * `dates` are YYYY-MM-DD strings of prior finishes; `asOfDate` is included
  * (the finish being submitted). Streaks count consecutive Pacific game days.
+ * `games_quarter` is unique finishes in the calendar quarter of `asOfDate`.
  */
 function computeCareerStats(dates, asOfDate) {
     const unique = [];
@@ -1765,17 +1779,21 @@ function computeCareerStats(dates, asOfDate) {
         prev = d;
     }
 
-    const yearPrefix = CAREER_STATS_YEAR + '-';
-    let gamesYear = 0;
-    for (const d of unique) {
-        if (d.startsWith(yearPrefix)) gamesYear += 1;
+    const asOfQuarter = quarterOfDate(asOfDate);
+    let gamesQuarter = 0;
+    if (asOfQuarter) {
+        for (const d of unique) {
+            const q = quarterOfDate(d);
+            if (q && q.year === asOfQuarter.year && q.quarter === asOfQuarter.quarter) {
+                gamesQuarter += 1;
+            }
+        }
     }
 
     return {
         current_streak: current,
         longest_streak: longest,
-        games_2027: gamesYear,
-        days_played: unique.length,
+        games_quarter: gamesQuarter,
     };
 }
 
@@ -1806,7 +1824,7 @@ function comparePuzzleRanking(a, b) {
 /**
  * Sort a copy of the scores. Shared by the live scoreboard and the Past 7 panel.
  *   guesses / time — existing puzzle ranking (hints first, then that column)
- *   streak / best / year / days — that career column descending, then puzzle ranking
+ *   streak / best / quarter — that career column descending, then puzzle ranking
  */
 function sortLeaderboardScores(scores, sortKey) {
     const arr = [...scores];
@@ -1819,12 +1837,8 @@ function sortLeaderboardScores(scores, sortKey) {
             const d = careerSortValue(b, 'longest_streak') - careerSortValue(a, 'longest_streak');
             return d || comparePuzzleRanking(a, b);
         }
-        if (sortKey === 'year') {
-            const d = careerSortValue(b, 'games_2027') - careerSortValue(a, 'games_2027');
-            return d || comparePuzzleRanking(a, b);
-        }
-        if (sortKey === 'days') {
-            const d = careerSortValue(b, 'days_played') - careerSortValue(a, 'days_played');
+        if (sortKey === 'quarter' || sortKey === 'year') {
+            const d = careerSortValue(b, 'games_quarter') - careerSortValue(a, 'games_quarter');
             return d || comparePuzzleRanking(a, b);
         }
 
@@ -1865,8 +1879,7 @@ function scoreboardRowHtml(score, rank, opts) {
     if (showCareer) {
         html += `<td class="career-num">${formatCareerStat(score.current_streak)}</td>`;
         html += `<td class="career-num">${formatCareerStat(score.longest_streak)}</td>`;
-        html += `<td class="career-num">${formatCareerStat(score.games_2027)}</td>`;
-        html += `<td class="career-num">${formatCareerStat(score.days_played)}</td>`;
+        html += `<td class="career-num">${formatCareerStat(score.games_quarter)}</td>`;
     }
     html += `</tr>`;
     return html;
@@ -1878,13 +1891,13 @@ function scoreboardRowHtml(score, rank, opts) {
  * "yesterday" panel so the two never drift.
  *
  * opts:
- *   secondaryKey    'guesses' | 'time' | 'streak' | 'best' | 'year' | 'days'
+ *   secondaryKey    'guesses' | 'time' | 'streak' | 'best' | 'quarter'
  *   myNickname      string — highlight + 11th-line row when outside the top 10
  *   onSortChange    fn(key) — called when a sortable header is clicked
  *   getRowReplay    fn(score) -> handler|null — if it returns a fn, that row is
  *                   made clickable (a replayable solve); Past 7 only
- *   showCareerStats bool — extra Streak / Best / 2027 / Days columns (live
- *                   daily board only; Past 7 stays the original five columns)
+ *   showCareerStats bool — extra Streak / Best / YYQn columns (live daily
+ *                   board only; Past 7 stays the original five columns)
  */
 function renderScoreboardInto(container, scores, opts) {
     if (!container) return;
@@ -1916,11 +1929,12 @@ function renderScoreboardInto(container, scores, opts) {
         `<th><button class="sort-header-btn" data-sort="time">${sortHeaderLabel('Time', sortKey, 'time')}</button></th>` +
         '<th>Hints</th>';
     if (showCareer) {
+        const asOf = activeGameDate || getTodayString();
+        const qLabel = quarterColumnLabel(asOf);
         html +=
             `<th title="Current streak of consecutive daily finishes"><button class="sort-header-btn" data-sort="streak">${sortHeaderLabel('Streak', sortKey, 'streak')}</button></th>` +
             `<th title="Longest streak of consecutive daily finishes"><button class="sort-header-btn" data-sort="best">${sortHeaderLabel('Best', sortKey, 'best')}</button></th>` +
-            `<th title="Puzzles finished in ${CAREER_STATS_YEAR}"><button class="sort-header-btn" data-sort="year">${sortHeaderLabel(CAREER_STATS_YEAR, sortKey, 'year')}</button></th>` +
-            `<th title="Days played since the beginning"><button class="sort-header-btn" data-sort="days">${sortHeaderLabel('Days', sortKey, 'days')}</button></th>`;
+            `<th title="Puzzles finished this quarter (${qLabel})"><button class="sort-header-btn" data-sort="quarter">${sortHeaderLabel(qLabel, sortKey, 'quarter')}</button></th>`;
     }
     html += '</tr></thead><tbody>';
 

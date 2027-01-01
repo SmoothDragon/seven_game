@@ -161,7 +161,7 @@ let gameMode = 'daily';      // 'daily' | 'daily_wgpo' | 'practice' | 'past7'
 let currentDailyVariant = 'common'; // 'common' | 'wgpo' — which daily leaderboard/collection to use
 let dailySubmitted = false;  // whether the user already submitted a score today (for the current variant)
 let finalElapsedSeconds = 0;
-let secondarySortKey = 'guesses';  // 'guesses' | 'time' | 'streak' | 'best' | 'year' | 'days'
+let secondarySortKey = 'guesses';  // 'guesses' | 'time' | 'streak' | 'best' | 'quarter'
 let wordLen = 7;             // 7 or 8
 let fireworksTimerId = null, fireworksEpoch = 0;
 let words8LexiconLoadPromise = null;
@@ -475,8 +475,7 @@ Each document:
   // from prior finishes + today. Optional on older documents (render as —).
   current_streak: number,      // consecutive Pacific game-days ending on `date`
   longest_streak: number,      // best consecutive run across all that nickname's dates
-  games_2027: number,          // unique days finished in 2027
-  days_played: number          // unique days finished since the beginning
+  games_quarter: number        // unique days finished in the calendar quarter of `date` (header shows e.g. 27Q1)
 }
 ```
 
@@ -490,7 +489,8 @@ match /daily_scores/{docId} {
     ['date', 'nickname', 'time_seconds', 'guesses',
      'green_hints', 'yellow_hints', 'total_hints',
      'guess_log', 'timestamp',
-     'current_streak', 'longest_streak', 'games_2027', 'days_played']);
+     'current_streak', 'longest_streak', 'games_quarter',
+     'games_2027', 'days_played']);
 }
 
 match /daily_scores_wgpo/{docId} {
@@ -498,7 +498,8 @@ match /daily_scores_wgpo/{docId} {
     ['date', 'nickname', 'time_seconds', 'guesses',
      'green_hints', 'yellow_hints', 'total_hints',
      'guess_log', 'timestamp',
-     'current_streak', 'longest_streak', 'games_2027', 'days_played']);
+     'current_streak', 'longest_streak', 'games_quarter',
+     'games_2027', 'days_played']);
 }
 ```
 
@@ -528,7 +529,7 @@ The two `live_guesses*` collections are read-restricted: anyone may **create** d
 
 - Aborts with a warning if `db` is null.
 - Aborts if `localStorage(dailySubmittedKey(currentDailyVariant, todayStr))` is already `'true'` — that key is `daily_submitted_<date>` for classic and `daily_submitted_wgpo_<date>` for Daily Hard, so the two variants have **independent** once-per-day locks.
-- Before writing, queries the same collection for this nickname's prior `date`s and attaches `computeCareerStats(...)` (`current_streak`, `longest_streak`, `games_2027`, `days_played`) to the payload. A computation failure still submits the score without those fields. If Firestore rules reject the new keys (`permission-denied`), `submitScore` retries once without them so an unpublished rules update cannot block the leaderboard.
+- Before writing, queries the same collection for this nickname's prior `date`s and attaches `computeCareerStats(...)` (`current_streak`, `longest_streak`, `games_quarter`) to the payload. A computation failure still submits the score without those fields. If Firestore rules reject the new keys (`permission-denied`), `submitScore` retries once without them so an unpublished rules update cannot block the leaderboard.
 - Writes to `db.collection(dailyScoresCollection(currentDailyVariant))`; on success, set `dailySubmitted = true`, set the variant's localStorage flag, and re-fetch the leaderboard. On failure, log + `showMessage('Error submitting score: ' + e.message)`.
 
 ### 6.4 Leaderboard & Past 7 queries
@@ -536,15 +537,15 @@ The two `live_guesses*` collections are read-restricted: anyone may **create** d
 `fetchLeaderboard()` reads `currentDailyVariant`, queries `db.collection(dailyScoresCollection(variant)).where('date','==',todayStr).get()`, and also calls `updateScoreboardHeading(variant)` so the sidebar title matches. On empty result it shows "No scores yet today. Be the first!". Otherwise, it sorts the scores client-side:
 
 - Default (`guesses` / `time`): primary ascending `green_hints + yellow_hints` (fewer hints is better); secondary is `guesses` then `time_seconds`, or `time_seconds` then `guesses` when `secondarySortKey === 'time'`.
-- Career keys (`streak` / `best` / `year` / `days`): that field descending (missing values sort last), then the default puzzle ranking as the tiebreaker.
+- Career keys (`streak` / `best` / `quarter`): that field descending (missing values sort last), then the default puzzle ranking as the tiebreaker.
 
-Renders a `<table class="scoreboard-table">` with columns `# | Name | Guesses | Time | Hints | Streak | Best | 2027 | Days` on the **live** daily board (`showCareerStats: true`). Streak is the current consecutive-day run, Best is the longest run, 2027 is unique days finished in 2027, and Days is unique days finished all-time — all per nickname and per variant. After loading today's scores, `attachCareerStats` queries each nickname's finish dates in that variant and writes the four numbers onto the in-memory score objects — so the columns fill in even when the stored documents predate the fields (or Firestore rules have not yet allowed them on create). Guesses, Time, Streak, Best, 2027, and Days are clickable `.sort-header-btn` buttons (they set `secondarySortKey` and re-render from the cached list); the active header gets a " ▼" appended. The top 10 under the current sort are shown. Rows whose `nickname` matches the user's stored nickname get the `.my-score` class. If that rank is > 10, the same highlighted row is pinned as an 11th line (`my-score-outside`) showing the player's **true** rank, not 11.
+Renders a `<table class="scoreboard-table">` with columns `# | Name | Guesses | Time | Hints | Streak | Best | YYQn` on the **live** daily board (`showCareerStats: true`). Streak is the current consecutive-day run, Best is the longest run, and the quarter column (labelled from the Pacific game day, e.g. `27Q1` for Jan–Mar 2027, rolling to `27Q2` on April 1) is unique days finished in that calendar quarter — all per nickname and per variant. After loading today's scores, `attachCareerStats` queries each nickname's finish dates in that variant and writes the three numbers onto the in-memory score objects — so the columns fill in even when the stored documents predate the fields (or Firestore rules have not yet allowed them on create). Guesses, Time, Streak, Best, and the quarter header are clickable `.sort-header-btn` buttons (they set `secondarySortKey` and re-render from the cached list); the active header gets a " ▼" appended. The top 10 under the current sort are shown. Rows whose `nickname` matches the user's stored nickname get the `.my-score` class. If that rank is > 10, the same highlighted row is pinned as an 11th line (`my-score-outside`) showing the player's **true** rank, not 11.
 
 `escapeHtml(str)` uses the textContent/innerHTML trick for safety when rendering nicknames.
 
 **Past 7** reads from the collection that matches the currently selected `past7Variant` (`daily_scores` for Common, `daily_scores_wgpo` for Daily Hard). Each `day` built by `initPast7` is tagged with `day.variant` at construction time. **Yesterday** (`past7Days[0]`) uses `fetchPast7Leaderboard(day)` which pulls **all** scores for `day.date` into `day.leaderboardScores` and renders them via the shared `renderScoreboardInto()` (same sort as the live board, driven by `past7LeaderboardSortKey`). The other six days use `fetchBestScoreForDay(day)`, which issues `db.collection(dailyScoresCollection(day.variant)).where('date','==',day.date).get()`. Tagging per-day keeps late-arriving results from a prior variant harmless: if the user flips the toggle while fetches are in flight, `past7Days` is rebuilt and the orphaned `day` objects are no longer in the array, so their `day.loaded`/`day.leaderboardLoaded` update silently no-ops against the new grid.
 
-The live scoreboard and yesterday's Top Ten share two helpers so they never drift: `sortLeaderboardScores(scores, secondaryKey)` (fewest hints → guesses/time) and `renderScoreboardInto(container, scores, opts)` (builds the `<table class="scoreboard-table">`, wires the sort headers via `opts.onSortChange`, adds the four career columns when `opts.showCareerStats` is set — live board only — and — for Past 7 only — makes `isCleanReplayableScore` rows clickable via `opts.getRowReplay`). Past 7 does **not** pass `showCareerStats`, so yesterday's panel stays the original five columns.
+The live scoreboard and yesterday's Top Ten share two helpers so they never drift: `sortLeaderboardScores(scores, secondaryKey)` (fewest hints → guesses/time) and `renderScoreboardInto(container, scores, opts)` (builds the `<table class="scoreboard-table">`, wires the sort headers via `opts.onSortChange`, adds the three career columns when `opts.showCareerStats` is set — live board only — and — for Past 7 only — makes `isCleanReplayableScore` rows clickable via `opts.getRowReplay`). Past 7 does **not** pass `showCareerStats`, so yesterday's panel stays the original five columns.
 
 **Best-score selection** for a Past 7 card is deliberately stricter than the live daily scoreboard's sort. Only solves that used **zero hints** (green + yellow = 0) are eligible; they are then ranked **fewest guesses → fastest time**. The displayed best is the **best-ranked zero-hint solve that has a non-empty `guess_log`** — the Past 7 card is primarily a replay surface, so non-replayable entries are skipped so the card always opens something watchable. If every zero-hint solve for that day lacks a guess log, we fall back to the top-ranked zero-hint solve and the card renders "No replay data" (non-clickable). If no zero-hint solve exists at all, `day.bestScore` stays `null` and the card also renders "No replay data" — both no-replay states use the same copy to keep the grid visually uniform. Queries are independent — one failure doesn't block the others; each `fetch` updates only its own card.
 
