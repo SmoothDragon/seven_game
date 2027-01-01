@@ -31,7 +31,8 @@ service cloud.firestore {
       allow create: if request.resource.data.keys().hasOnly([
         'date', 'nickname', 'time_seconds', 'guesses',
         'green_hints', 'yellow_hints', 'total_hints',
-        'guess_log', 'timestamp'
+        'guess_log', 'timestamp',
+        'current_streak', 'longest_streak', 'games_2027', 'days_played'
       ]);
     }
 
@@ -40,7 +41,8 @@ service cloud.firestore {
       allow create: if request.resource.data.keys().hasOnly([
         'date', 'nickname', 'time_seconds', 'guesses',
         'green_hints', 'yellow_hints', 'total_hints',
-        'guess_log', 'timestamp'
+        'guess_log', 'timestamp',
+        'current_streak', 'longest_streak', 'games_2027', 'days_played'
       ]);
     }
 

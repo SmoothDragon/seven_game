@@ -761,6 +761,24 @@ button.hint-btn:disabled {
     border-bottom: 1px solid #eee;
 }
 
+/* Live Top Ten adds four career columns; keep them readable in the narrow sidebar. */
+#scoreboard-list {
+    overflow-x: auto;
+}
+
+.scoreboard-table.with-career {
+    font-size: 0.75em;
+}
+
+.scoreboard-table.with-career th,
+.scoreboard-table.with-career td {
+    padding: 5px 3px;
+}
+
+.scoreboard-table .career-num {
+    font-variant-numeric: tabular-nums;
+}
+
 .scoreboard-table tr:nth-child(even) {
     background-color: #f8f9fa;
 }
@@ -772,6 +790,11 @@ button.hint-btn:disabled {
 
 .scoreboard-table tr.my-score td {
     border-bottom-color: #ffc107;
+}
+
+/* Player's own row pinned under the Top Ten when they rank 11th or lower. */
+.scoreboard-table tr.my-score-outside td {
+    border-top: 3px solid #ccc;
 }
 
 .my-rank {
@@ -995,6 +1018,7 @@ button.hint-btn:disabled {
 
 #sidebar-scoreboard {
     overflow-y: auto;
+    width: 300px;
 }
 
 /* Phones & narrow viewports: stack game above sidebars (avoids scoreboard overlapping play area) */

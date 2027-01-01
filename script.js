@@ -1,6 +1,6 @@
 // Bump this (and the matching ?v= suffixes in index.html) on every release so
 // GitHub Pages / browser caches serve the fresh bundle instead of stale JS.
-const ASSET_VERSION = '16';
+const ASSET_VERSION = '18';
 
 // Global state
 let secretWords = [];
@@ -28,7 +28,7 @@ let dailySubmitted = false;
 let finalElapsedSeconds = 0;
 let paused = false;
 let pausedElapsed = 0;
-let secondarySortKey = 'guesses'; // 'guesses' or 'time'
+let secondarySortKey = 'guesses'; // 'guesses' | 'time' | 'streak' | 'best' | 'year' | 'days'
 let wordLen = 7;
 let fireworksTimerId = null;
 let fireworksEpoch = 0;
@@ -1583,33 +1583,172 @@ async function submitScore(nickname) {
         timestamp: firebase.firestore.FieldValue.serverTimestamp()
     };
 
+    let wroteCareer = false;
+    try {
+        const priorDates = await fetchNicknameScoreDates(variant, nickname);
+        Object.assign(scoreData, computeCareerStats(priorDates, todayStr));
+        wroteCareer = true;
+    } catch (e) {
+        console.warn('Could not compute career stats; submitting without them.', e);
+    }
+
     try {
         await db.collection(dailyScoresCollection(variant)).add(scoreData);
-
-        dailySubmitted = true;
-        localStorage.setItem(submittedKey, 'true');
-
-        fetchLeaderboard();
-        return true;
     } catch (e) {
-        console.error("Error submitting score:", e);
-        showMessage("Error submitting score: " + e.message);
-        return false;
+        // If Firestore rules haven't been updated to allow the career fields yet,
+        // retry without them so score submission still succeeds.
+        if (wroteCareer && isFirestorePermissionDenied(e)) {
+            console.warn('Career-stat fields rejected by rules; retrying without them.', e);
+            delete scoreData.current_streak;
+            delete scoreData.longest_streak;
+            delete scoreData.games_2027;
+            delete scoreData.days_played;
+            try {
+                await db.collection(dailyScoresCollection(variant)).add(scoreData);
+            } catch (e2) {
+                console.error("Error submitting score:", e2);
+                showMessage("Error submitting score: " + e2.message);
+                return false;
+            }
+        } else {
+            console.error("Error submitting score:", e);
+            showMessage("Error submitting score: " + e.message);
+            return false;
+        }
     }
+
+    dailySubmitted = true;
+    localStorage.setItem(submittedKey, 'true');
+
+    fetchLeaderboard();
+    return true;
+}
+
+function isFirestorePermissionDenied(e) {
+    if (!e) return false;
+    const code = String(e.code || '');
+    const msg = String(e.message || '');
+    return code === 'permission-denied' || /permission/i.test(msg);
+}
+
+/** Year whose finishes fill the "2027" scoreboard column. */
+const CAREER_STATS_YEAR = '2027';
+
+/** All `date` values previously submitted under this nickname in this variant. */
+async function fetchNicknameScoreDates(variant, nickname) {
+    const snap = await db.collection(dailyScoresCollection(variant))
+        .where('nickname', '==', nickname)
+        .get();
+    const dates = [];
+    snap.forEach(doc => {
+        const d = doc.data() && doc.data().date;
+        if (typeof d === 'string') dates.push(d);
+    });
+    return dates;
+}
+
+/**
+ * Career stats for one nickname in one daily variant.
+ * `dates` are YYYY-MM-DD strings of prior finishes; `asOfDate` is included
+ * (the finish being submitted). Streaks count consecutive Pacific game days.
+ */
+function computeCareerStats(dates, asOfDate) {
+    const unique = [];
+    const seen = new Set();
+    const add = (d) => {
+        if (typeof d !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(d) || seen.has(d)) return;
+        seen.add(d);
+        unique.push(d);
+    };
+    for (const d of dates) add(d);
+    add(asOfDate);
+    unique.sort();
+
+    let current = 0;
+    if (asOfDate && seen.has(asOfDate)) {
+        let d = asOfDate;
+        while (seen.has(d)) {
+            current++;
+            d = shiftGameDay(d, -1);
+        }
+    }
+
+    let longest = 0;
+    let run = 0;
+    let prev = null;
+    for (const d of unique) {
+        if (prev && d === shiftGameDay(prev, 1)) run += 1;
+        else run = 1;
+        if (run > longest) longest = run;
+        prev = d;
+    }
+
+    const yearPrefix = CAREER_STATS_YEAR + '-';
+    let gamesYear = 0;
+    for (const d of unique) {
+        if (d.startsWith(yearPrefix)) gamesYear += 1;
+    }
+
+    return {
+        current_streak: current,
+        longest_streak: longest,
+        games_2027: gamesYear,
+        days_played: unique.length,
+    };
+}
+
+function formatCareerStat(value) {
+    return (typeof value === 'number' && Number.isFinite(value)) ? String(value) : '\u2014';
 }
 
 // --- Leaderboard ---
 
-/** Sort a copy of the scores: primary = fewest hints, secondary = guesses/time
- *  (per `secondaryKey`). Shared by the live scoreboard and the Past 7 panel. */
-function sortLeaderboardScores(scores, secondaryKey) {
+/** Numeric career field; missing values sort last when ranking high-to-low. */
+function careerSortValue(score, field) {
+    const v = score && score[field];
+    return (typeof v === 'number' && Number.isFinite(v)) ? v : -1;
+}
+
+function hintCountOf(score) {
+    return (score.green_hints || 0) + (score.yellow_hints || 0);
+}
+
+/** Default daily ranking: fewest hints, then fewest guesses, then fastest time. */
+function comparePuzzleRanking(a, b) {
+    const hints = hintCountOf(a) - hintCountOf(b);
+    if (hints !== 0) return hints;
+    if ((a.guesses || 0) !== (b.guesses || 0)) return (a.guesses || 0) - (b.guesses || 0);
+    return (a.time_seconds || 0) - (b.time_seconds || 0);
+}
+
+/**
+ * Sort a copy of the scores. Shared by the live scoreboard and the Past 7 panel.
+ *   guesses / time — existing puzzle ranking (hints first, then that column)
+ *   streak / best / year / days — that career column descending, then puzzle ranking
+ */
+function sortLeaderboardScores(scores, sortKey) {
     const arr = [...scores];
     arr.sort((a, b) => {
-        const hintsA = (a.green_hints || 0) + (a.yellow_hints || 0);
-        const hintsB = (b.green_hints || 0) + (b.yellow_hints || 0);
-        if (hintsA !== hintsB) return hintsA - hintsB;
+        if (sortKey === 'streak') {
+            const d = careerSortValue(b, 'current_streak') - careerSortValue(a, 'current_streak');
+            return d || comparePuzzleRanking(a, b);
+        }
+        if (sortKey === 'best') {
+            const d = careerSortValue(b, 'longest_streak') - careerSortValue(a, 'longest_streak');
+            return d || comparePuzzleRanking(a, b);
+        }
+        if (sortKey === 'year') {
+            const d = careerSortValue(b, 'games_2027') - careerSortValue(a, 'games_2027');
+            return d || comparePuzzleRanking(a, b);
+        }
+        if (sortKey === 'days') {
+            const d = careerSortValue(b, 'days_played') - careerSortValue(a, 'days_played');
+            return d || comparePuzzleRanking(a, b);
+        }
 
-        if (secondaryKey === 'time') {
+        const hints = hintCountOf(a) - hintCountOf(b);
+        if (hints !== 0) return hints;
+        if (sortKey === 'time') {
             if ((a.time_seconds || 0) !== (b.time_seconds || 0)) return (a.time_seconds || 0) - (b.time_seconds || 0);
             return (a.guesses || 0) - (b.guesses || 0);
         }
@@ -1619,55 +1758,99 @@ function sortLeaderboardScores(scores, secondaryKey) {
     return arr;
 }
 
+function sortHeaderLabel(label, sortKey, thisKey) {
+    return `${label}${sortKey === thisKey ? ' ▼' : ''}`;
+}
+
+function scoreboardRowHtml(score, rank, opts) {
+    const myNickname = opts.myNickname || '';
+    const showCareer = !!opts.showCareer;
+    const isMe = !!myNickname && score.nickname === myNickname;
+    const replayable = opts.getRowReplay && opts.getRowReplay(score);
+    const cls = [
+        isMe ? 'my-score' : '',
+        opts.outside ? 'my-score-outside' : '',
+        replayable ? 'lb-replayable' : '',
+    ].filter(Boolean).join(' ');
+    const m = String(Math.floor((score.time_seconds || 0) / 60)).padStart(2, '0');
+    const s = String((score.time_seconds || 0) % 60).padStart(2, '0');
+    let html = `<tr class="${cls}">`;
+    html += `<td>${rank}</td>`;
+    html += `<td>${escapeHtml(score.nickname)}</td>`;
+    html += `<td>${score.guesses}</td>`;
+    html += `<td>${m}:${s}</td>`;
+    html += `<td>${hintCountOf(score)}</td>`;
+    if (showCareer) {
+        html += `<td class="career-num">${formatCareerStat(score.current_streak)}</td>`;
+        html += `<td class="career-num">${formatCareerStat(score.longest_streak)}</td>`;
+        html += `<td class="career-num">${formatCareerStat(score.games_2027)}</td>`;
+        html += `<td class="career-num">${formatCareerStat(score.days_played)}</td>`;
+    }
+    html += `</tr>`;
+    return html;
+}
+
 /**
  * Render a scoreboard table (identical columns/sort to the daily puzzle page)
  * into `container`. Shared by the live daily scoreboard and the Past 7
  * "yesterday" panel so the two never drift.
  *
  * opts:
- *   secondaryKey   'guesses' | 'time' — current secondary sort
- *   myNickname     string — highlight + "your rank" line
- *   onSortChange   fn(key) — called when a Guesses/Time header is clicked
- *   getRowReplay   fn(score) -> handler|null — if it returns a fn, that row is
- *                  made clickable (a replayable solve); Past 7 only
+ *   secondaryKey    'guesses' | 'time' | 'streak' | 'best' | 'year' | 'days'
+ *   myNickname      string — highlight + 11th-line row when outside the top 10
+ *   onSortChange    fn(key) — called when a sortable header is clicked
+ *   getRowReplay    fn(score) -> handler|null — if it returns a fn, that row is
+ *                   made clickable (a replayable solve); Past 7 only
+ *   showCareerStats bool — extra Streak / Best / 2027 / Days columns (live
+ *                   daily board only; Past 7 stays the original five columns)
  */
 function renderScoreboardInto(container, scores, opts) {
     if (!container) return;
-    const secondaryKey = opts.secondaryKey || 'guesses';
+    const sortKey = opts.secondaryKey || 'guesses';
     const myNickname = opts.myNickname || '';
-    const sorted = sortLeaderboardScores(scores, secondaryKey);
+    const showCareer = !!opts.showCareerStats;
+    const sorted = sortLeaderboardScores(scores, sortKey);
 
     let myRank = -1;
-    for (let i = 0; i < sorted.length; i++) {
-        if (sorted[i].nickname === myNickname) { myRank = i + 1; break; }
+    let myScore = null;
+    if (myNickname) {
+        for (let i = 0; i < sorted.length; i++) {
+            if (sorted[i].nickname === myNickname) {
+                myRank = i + 1;
+                myScore = sorted[i];
+                break;
+            }
+        }
     }
 
-    const guessArrow = secondaryKey === 'guesses' ? ' ▼' : '';
-    const timeArrow = secondaryKey === 'time' ? ' ▼' : '';
-    let html = '<table class="scoreboard-table">';
-    html += '<thead><tr><th>#</th><th>Name</th>' +
-        `<th><button class="sort-header-btn" data-sort="guesses">Guesses${guessArrow}</button></th>` +
-        `<th><button class="sort-header-btn" data-sort="time">Time${timeArrow}</button></th>` +
-        '<th>Hints</th></tr></thead><tbody>';
+    const displayed = sorted.slice(0, 10).map((score, idx) => ({ score, rank: idx + 1, outside: false }));
+    if (myRank > 10 && myScore) {
+        displayed.push({ score: myScore, rank: myRank, outside: true });
+    }
 
-    const top10 = sorted.slice(0, 10);
-    top10.forEach((score, idx) => {
-        const rank = idx + 1;
-        const isMe = score.nickname === myNickname;
-        const m = String(Math.floor((score.time_seconds || 0) / 60)).padStart(2, '0');
-        const s = String((score.time_seconds || 0) % 60).padStart(2, '0');
-        const replayable = opts.getRowReplay && opts.getRowReplay(score);
-        const cls = [isMe ? 'my-score' : '', replayable ? 'lb-replayable' : ''].filter(Boolean).join(' ');
-        html += `<tr class="${cls}">`;
-        html += `<td>${rank}</td>`;
-        html += `<td>${escapeHtml(score.nickname)}</td>`;
-        html += `<td>${score.guesses}</td>`;
-        html += `<td>${m}:${s}</td>`;
-        html += `<td>${(score.green_hints || 0) + (score.yellow_hints || 0)}</td>`;
-        html += `</tr>`;
+    let html = `<table class="scoreboard-table${showCareer ? ' with-career' : ''}">`;
+    html += '<thead><tr><th>#</th><th>Name</th>' +
+        `<th><button class="sort-header-btn" data-sort="guesses">${sortHeaderLabel('Guesses', sortKey, 'guesses')}</button></th>` +
+        `<th><button class="sort-header-btn" data-sort="time">${sortHeaderLabel('Time', sortKey, 'time')}</button></th>` +
+        '<th>Hints</th>';
+    if (showCareer) {
+        html +=
+            `<th title="Current streak of consecutive daily finishes"><button class="sort-header-btn" data-sort="streak">${sortHeaderLabel('Streak', sortKey, 'streak')}</button></th>` +
+            `<th title="Longest streak of consecutive daily finishes"><button class="sort-header-btn" data-sort="best">${sortHeaderLabel('Best', sortKey, 'best')}</button></th>` +
+            `<th title="Puzzles finished in ${CAREER_STATS_YEAR}"><button class="sort-header-btn" data-sort="year">${sortHeaderLabel(CAREER_STATS_YEAR, sortKey, 'year')}</button></th>` +
+            `<th title="Days played since the beginning"><button class="sort-header-btn" data-sort="days">${sortHeaderLabel('Days', sortKey, 'days')}</button></th>`;
+    }
+    html += '</tr></thead><tbody>';
+
+    displayed.forEach((row) => {
+        html += scoreboardRowHtml(row.score, row.rank, {
+            myNickname,
+            showCareer,
+            getRowReplay: opts.getRowReplay,
+            outside: row.outside,
+        });
     });
     html += '</tbody></table>';
-    if (myRank > 10) html += `<p class="my-rank">Your rank: #${myRank}</p>`;
 
     container.innerHTML = html;
 
@@ -1677,8 +1860,8 @@ function renderScoreboardInto(container, scores, opts) {
 
     if (opts.getRowReplay) {
         const rows = container.querySelectorAll('tbody tr');
-        top10.forEach((score, idx) => {
-            const handler = opts.getRowReplay(score);
+        displayed.forEach((row, idx) => {
+            const handler = opts.getRowReplay(row.score);
             if (handler && rows[idx]) {
                 rows[idx].addEventListener('click', handler);
                 rows[idx].title = 'Replay this solve';
@@ -1719,6 +1902,7 @@ async function fetchLeaderboard() {
             secondaryKey: secondarySortKey,
             myNickname,
             onSortChange: (k) => { secondarySortKey = k; fetchLeaderboard(); },
+            showCareerStats: true,
         });
     } catch (e) {
         console.error("Error fetching leaderboard:", e);
