@@ -764,15 +764,23 @@ button.hint-btn:disabled {
 /* Live Top Ten adds four career columns; keep them readable in the narrow sidebar. */
 #scoreboard-list {
     overflow-x: auto;
+    min-width: 0;
 }
 
 .scoreboard-table.with-career {
-    font-size: 0.75em;
+    font-size: 0.72em;
+    white-space: nowrap;
+    width: max-content;
+    min-width: 100%;
 }
 
 .scoreboard-table.with-career th,
 .scoreboard-table.with-career td {
     padding: 5px 3px;
+}
+
+.scoreboard-table.with-career .sort-header-btn {
+    font-size: inherit;
 }
 
 .scoreboard-table .career-num {
@@ -1017,8 +1025,10 @@ button.hint-btn:disabled {
 }
 
 #sidebar-scoreboard {
+    overflow-x: auto;
     overflow-y: auto;
-    width: 300px;
+    min-width: 0;
+    box-sizing: border-box;
 }
 
 /* Phones & narrow viewports: stack game above sidebars (avoids scoreboard overlapping play area) */
@@ -1056,12 +1066,23 @@ button.hint-btn:disabled {
  * 1440px-wide MacBook display while keeping the iPad-portrait stacked layout
  * unchanged. */
 @media (min-width: 1100px) {
+    /* 940px game pane + 400px career scoreboard + gap must fit without
+     * shrinking the keyboard. 1400px still sits on a 1440px MacBook. */
     .main-wrapper {
-        max-width: 1200px;
+        max-width: 1400px;
     }
 
     .container {
         max-width: 940px;
+        flex: 1 1 860px;
+        min-width: 860px;
+    }
+
+    #sidebar-scoreboard {
+        flex: 0 1 400px;
+        width: 400px;
+        max-width: 400px;
+        padding: 16px 12px;
     }
 
     #game-play-area {
@@ -1088,6 +1109,7 @@ button.hint-btn:disabled {
     #keyboard {
         grid-area: keyboard;
         width: 460px;
+        max-width: 100%;
         margin: 0;
         align-self: center;
     }

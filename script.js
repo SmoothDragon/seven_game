@@ -1,6 +1,6 @@
 // Bump this (and the matching ?v= suffixes in index.html) on every release so
 // GitHub Pages / browser caches serve the fresh bundle instead of stale JS.
-const ASSET_VERSION = '18';
+const ASSET_VERSION = '19';
 
 // Global state
 let secretWords = [];
@@ -29,6 +29,9 @@ let finalElapsedSeconds = 0;
 let paused = false;
 let pausedElapsed = 0;
 let secondarySortKey = 'guesses'; // 'guesses' | 'time' | 'streak' | 'best' | 'year' | 'days'
+// Today's live-board scores with career stats attached; sort re-renders from this.
+let liveLeaderboardScores = null;
+let careerDatesCache = Object.create(null);
 let wordLen = 7;
 let fireworksTimerId = null;
 let fireworksEpoch = 0;
@@ -1619,6 +1622,7 @@ async function submitScore(nickname) {
 
     dailySubmitted = true;
     localStorage.setItem(submittedKey, 'true');
+    invalidateCareerDatesCache(variant, nickname);
 
     fetchLeaderboard();
     return true;
@@ -1634,8 +1638,20 @@ function isFirestorePermissionDenied(e) {
 /** Year whose finishes fill the "2027" scoreboard column. */
 const CAREER_STATS_YEAR = '2027';
 
+function careerDatesCacheKey(variant, nickname) {
+    return variant + '\0' + nickname;
+}
+
+function invalidateCareerDatesCache(variant, nickname) {
+    delete careerDatesCache[careerDatesCacheKey(variant, nickname)];
+}
+
 /** All `date` values previously submitted under this nickname in this variant. */
 async function fetchNicknameScoreDates(variant, nickname) {
+    const key = careerDatesCacheKey(variant, nickname);
+    if (Object.prototype.hasOwnProperty.call(careerDatesCache, key)) {
+        return careerDatesCache[key].slice();
+    }
     const snap = await db.collection(dailyScoresCollection(variant))
         .where('nickname', '==', nickname)
         .get();
@@ -1644,7 +1660,73 @@ async function fetchNicknameScoreDates(variant, nickname) {
         const d = doc.data() && doc.data().date;
         if (typeof d === 'string') dates.push(d);
     });
-    return dates;
+    careerDatesCache[key] = dates;
+    return dates.slice();
+}
+
+/**
+ * Fill career-stat fields on today's score objects by looking up each
+ * nickname's finish dates. Used at display time so the Top Ten does not
+ * depend on those fields having been stored at submit (older docs, or
+ * Firestore rules that have not been updated yet, still show real numbers).
+ */
+async function attachCareerStats(scores, variant, asOfDate) {
+    const nicknames = [];
+    const seen = new Set();
+    for (const score of scores) {
+        const n = score && score.nickname;
+        if (n && !seen.has(n)) { seen.add(n); nicknames.push(n); }
+    }
+    if (nicknames.length === 0) return;
+
+    const datesByNick = Object.create(null);
+    const missing = [];
+    for (const n of nicknames) {
+        const key = careerDatesCacheKey(variant, n);
+        if (Object.prototype.hasOwnProperty.call(careerDatesCache, key)) {
+            datesByNick[n] = careerDatesCache[key];
+        } else {
+            missing.push(n);
+        }
+    }
+
+    const IN_LIMIT = 10;
+    for (let i = 0; i < missing.length; i += IN_LIMIT) {
+        const chunk = missing.slice(i, i + IN_LIMIT);
+        try {
+            const snap = chunk.length === 1
+                ? await db.collection(dailyScoresCollection(variant)).where('nickname', '==', chunk[0]).get()
+                : await db.collection(dailyScoresCollection(variant)).where('nickname', 'in', chunk).get();
+            for (const n of chunk) datesByNick[n] = datesByNick[n] || [];
+            snap.forEach(doc => {
+                const d = doc.data();
+                if (!d || !d.nickname) return;
+                if (!datesByNick[d.nickname]) datesByNick[d.nickname] = [];
+                if (typeof d.date === 'string') datesByNick[d.nickname].push(d.date);
+            });
+            for (const n of chunk) {
+                careerDatesCache[careerDatesCacheKey(variant, n)] = datesByNick[n] || [];
+            }
+        } catch (e) {
+            console.warn('Career-stat date query failed; falling back per nickname.', e);
+            for (const n of chunk) {
+                try {
+                    datesByNick[n] = await fetchNicknameScoreDates(variant, n);
+                } catch (e2) {
+                    console.warn('Career-stat dates unavailable for', n, e2);
+                    datesByNick[n] = [];
+                }
+            }
+        }
+    }
+
+    for (const score of scores) {
+        const stats = computeCareerStats(datesByNick[score.nickname] || [], asOfDate);
+        score.current_streak = stats.current_streak;
+        score.longest_streak = stats.longest_streak;
+        score.games_2027 = stats.games_2027;
+        score.days_played = stats.days_played;
+    }
 }
 
 /**
@@ -1870,11 +1952,24 @@ function renderScoreboardInto(container, scores, opts) {
     }
 }
 
+function renderLiveLeaderboard() {
+    const container = document.getElementById('scoreboard-list');
+    if (!container || !liveLeaderboardScores) return;
+    const myNickname = localStorage.getItem('seven_sevens_nickname') || '';
+    renderScoreboardInto(container, liveLeaderboardScores, {
+        secondaryKey: secondarySortKey,
+        myNickname,
+        onSortChange: (k) => { secondarySortKey = k; renderLiveLeaderboard(); },
+        showCareerStats: true,
+    });
+}
+
 async function fetchLeaderboard() {
     const container = document.getElementById('scoreboard-list');
     if (!container) return;
 
     if (!db) {
+        liveLeaderboardScores = null;
         container.innerHTML = '<p style="text-align:center; color:#888; font-size:0.9em;">Firebase not configured.<br>Set up firebase-config.js to enable the scoreboard.</p>';
         return;
     }
@@ -1883,7 +1978,6 @@ async function fetchLeaderboard() {
 
     const variant = currentDailyVariant;
     const todayStr = activeGameDate || getTodayString();
-    const myNickname = localStorage.getItem('seven_sevens_nickname') || '';
 
     try {
         const snapshot = await db.collection(dailyScoresCollection(variant))
@@ -1891,6 +1985,7 @@ async function fetchLeaderboard() {
             .get();
         
         if (snapshot.empty) {
+            liveLeaderboardScores = null;
             container.innerHTML = '<p style="text-align:center; color:#888;">No scores yet today. Be the first!</p>';
             return;
         }
@@ -1898,12 +1993,9 @@ async function fetchLeaderboard() {
         const scores = [];
         snapshot.forEach(doc => scores.push(doc.data()));
 
-        renderScoreboardInto(container, scores, {
-            secondaryKey: secondarySortKey,
-            myNickname,
-            onSortChange: (k) => { secondarySortKey = k; fetchLeaderboard(); },
-            showCareerStats: true,
-        });
+        await attachCareerStats(scores, variant, todayStr);
+        liveLeaderboardScores = scores;
+        renderLiveLeaderboard();
     } catch (e) {
         console.error("Error fetching leaderboard:", e);
         const detail = e && e.message ? ` (${e.message})` : '';
