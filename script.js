@@ -1,6 +1,6 @@
 // Bump this (and the matching ?v= suffixes in index.html) on every release so
 // GitHub Pages / browser caches serve the fresh bundle instead of stale JS.
-const ASSET_VERSION = '20';
+const ASSET_VERSION = '21';
 
 // Global state
 let secretWords = [];
@@ -1877,9 +1877,9 @@ function scoreboardRowHtml(score, rank, opts) {
     html += `<td>${m}:${s}</td>`;
     html += `<td>${hintCountOf(score)}</td>`;
     if (showCareer) {
+        html += `<td class="career-num">${formatCareerStat(score.games_quarter)}</td>`;
         html += `<td class="career-num">${formatCareerStat(score.current_streak)}</td>`;
         html += `<td class="career-num">${formatCareerStat(score.longest_streak)}</td>`;
-        html += `<td class="career-num">${formatCareerStat(score.games_quarter)}</td>`;
     }
     html += `</tr>`;
     return html;
@@ -1896,7 +1896,7 @@ function scoreboardRowHtml(score, rank, opts) {
  *   onSortChange    fn(key) — called when a sortable header is clicked
  *   getRowReplay    fn(score) -> handler|null — if it returns a fn, that row is
  *                   made clickable (a replayable solve); Past 7 only
- *   showCareerStats bool — extra Streak / Best / YYQn columns (live daily
+ *   showCareerStats bool — extra YYQn / Streak / Best columns (live daily
  *                   board only; Past 7 stays the original five columns)
  */
 function renderScoreboardInto(container, scores, opts) {
@@ -1932,9 +1932,9 @@ function renderScoreboardInto(container, scores, opts) {
         const asOf = activeGameDate || getTodayString();
         const qLabel = quarterColumnLabel(asOf);
         html +=
+            `<th title="Puzzles finished this quarter (${qLabel})"><button class="sort-header-btn" data-sort="quarter">${sortHeaderLabel(qLabel, sortKey, 'quarter')}</button></th>` +
             `<th title="Current streak of consecutive daily finishes"><button class="sort-header-btn" data-sort="streak">${sortHeaderLabel('Streak', sortKey, 'streak')}</button></th>` +
-            `<th title="Longest streak of consecutive daily finishes"><button class="sort-header-btn" data-sort="best">${sortHeaderLabel('Best', sortKey, 'best')}</button></th>` +
-            `<th title="Puzzles finished this quarter (${qLabel})"><button class="sort-header-btn" data-sort="quarter">${sortHeaderLabel(qLabel, sortKey, 'quarter')}</button></th>`;
+            `<th title="Longest streak of consecutive daily finishes"><button class="sort-header-btn" data-sort="best">${sortHeaderLabel('Best', sortKey, 'best')}</button></th>`;
     }
     html += '</tr></thead><tbody>';
 
