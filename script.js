@@ -1,6 +1,6 @@
 // Bump this (and the matching ?v= suffixes in index.html) on every release so
 // GitHub Pages / browser caches serve the fresh bundle instead of stale JS.
-const ASSET_VERSION = '21';
+const ASSET_VERSION = '22';
 
 // Global state
 let secretWords = [];
@@ -1813,6 +1813,13 @@ function hintCountOf(score) {
     return (score.green_hints || 0) + (score.yellow_hints || 0);
 }
 
+/** Guesses only when hint-free; otherwise "guesses/hints" with no parentheses. */
+function formatGuessHint(score) {
+    const guesses = score.guesses || 0;
+    const hints = hintCountOf(score);
+    return hints === 0 ? String(guesses) : `${guesses}/${hints}`;
+}
+
 /** Default daily ranking: fewest hints, then fewest guesses, then fastest time. */
 function comparePuzzleRanking(a, b) {
     const hints = hintCountOf(a) - hintCountOf(b);
@@ -1873,9 +1880,8 @@ function scoreboardRowHtml(score, rank, opts) {
     let html = `<tr class="${cls}">`;
     html += `<td>${rank}</td>`;
     html += `<td>${escapeHtml(score.nickname)}</td>`;
-    html += `<td>${score.guesses}</td>`;
+    html += `<td>${formatGuessHint(score)}</td>`;
     html += `<td>${m}:${s}</td>`;
-    html += `<td>${hintCountOf(score)}</td>`;
     if (showCareer) {
         html += `<td class="career-num">${formatCareerStat(score.games_quarter)}</td>`;
         html += `<td class="career-num">${formatCareerStat(score.current_streak)}</td>`;
@@ -1897,7 +1903,7 @@ function scoreboardRowHtml(score, rank, opts) {
  *   getRowReplay    fn(score) -> handler|null — if it returns a fn, that row is
  *                   made clickable (a replayable solve); Past 7 only
  *   showCareerStats bool — extra YYQn / Streak / Best columns (live daily
- *                   board only; Past 7 stays the original five columns)
+ *                   board only; Past 7 stays # · Name · Guess/Hint · Time)
  */
 function renderScoreboardInto(container, scores, opts) {
     if (!container) return;
@@ -1925,9 +1931,8 @@ function renderScoreboardInto(container, scores, opts) {
 
     let html = `<table class="scoreboard-table${showCareer ? ' with-career' : ''}">`;
     html += '<thead><tr><th>#</th><th>Name</th>' +
-        `<th><button class="sort-header-btn" data-sort="guesses">${sortHeaderLabel('Guesses', sortKey, 'guesses')}</button></th>` +
-        `<th><button class="sort-header-btn" data-sort="time">${sortHeaderLabel('Time', sortKey, 'time')}</button></th>` +
-        '<th>Hints</th>';
+        `<th><button class="sort-header-btn" data-sort="guesses" title="Guesses, with hint count if any">${sortHeaderLabel('Guess/Hint', sortKey, 'guesses')}</button></th>` +
+        `<th><button class="sort-header-btn" data-sort="time">${sortHeaderLabel('Time', sortKey, 'time')}</button></th>`;
     if (showCareer) {
         const asOf = activeGameDate || getTodayString();
         const qLabel = quarterColumnLabel(asOf);
